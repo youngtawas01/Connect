@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hukama Chat App</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+  body { background: #121212; display: flex; justify-content: center; align-items: center; height: 100vh; color: white; }
+  
+  /* Login Overlay */
+  #login-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.9); display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 10; gap: 15px; }
+  #login-overlay input { padding: 12px; border-radius: 8px; border: none; width: 250px; }
+  #login-overlay button { padding: 10px 20px; border-radius: 8px; border: none; background: #2575fc; color: white; cursor: pointer; font-weight: bold; }
+
+  .chat-container { background: #1e1e1e; width: 100%; max-width: 500px; height: 600px; border-radius: 15px; display: none; flex-direction: column; overflow: hidden; border: 1px solid #333; }
+  .chat-header { padding: 15px; background: #2575fc; display: flex; justify-content: space-between; align-items: center; }
+  
+  .main-layout { display: flex; flex: 1; overflow: hidden; }
+  .messages-list { flex: 3; list-style: none; padding: 15px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; background: #181818; }
+  .online-users { flex: 1; background: #222; border-left: 1px solid #333; padding: 10px; font-size: 0.8rem; overflow-y: auto; }
+  .online-users h4 { border-bottom: 1px solid #444; margin-bottom: 10px; padding-bottom: 5px; }
+
+  .messages-list li { padding: 8px 12px; border-radius: 12px; background: #333; max-width: 85%; word-wrap: break-word; font-size: 0.9rem; align-self: flex-start; }
+  .messages-list li.self { background: #2575fc; align-self: flex-end; }
+  .user-label { font-size: 0.7rem; color: #aaa; margin-bottom: 2px; display: block; }
+
+  .chat-input { display: flex; padding: 15px; background: #1e1e1e; gap: 10px; }
+  .chat-input input { flex: 1; padding: 12px; border-radius: 20px; border: 1px solid #444; background: #2c2c2c; color: white; outline: none; }
+  .chat-input button { padding: 10px 20px; border: none; border-radius: 20px; background: #2575fc; color: white; cursor: pointer; }
+</style>
+</head>
+<body>
+
+<div id="login-overlay">
+    <h2>Hukama Chat</h2>
+    <input type="email" id="emailInput" placeholder="Email">
+    <input type="password" id="passInput" placeholder="Password">
+    <button id="loginBtn">Login / Sign Up</button>
+    <p style="font-size: 0.8rem; color: #888;">Enter details to start chatting</p>
+</div>
+
+<div class="chat-container" id="chatContainer">
+    <div class="chat-header">
+        <span>Hukama Room</span>
+        <button id="logoutBtn" style="background:none; border:1px solid white; color:white; font-size:10px; padding:2px 5px; cursor:pointer;">Logout</button>
+    </div>
+    <div class="main-layout">
+        <ul id="messagesList" class="messages-list"></ul>
+        <div class="online-users">
+            <h4>Online</h4>
+            <ul id="userList" style="list-style:none; color:#4caf50;"></ul>
+        </div>
+    </div>
+    <div class="chat-input">
+      <input type="text" id="messageInput" placeholder="Type a message...">
+      <button id="sendBtn">Send</button>
+    </div>
+</div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.6.1/firebase-app.js";
+import { getDatabase, ref, push, onValue, set, onDisconnect, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.6.1/firebase-database.js";
+import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.6.1/firebase-auth.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyB0JVmoLgNUxK8183a8egXvSC_x6Q10bNg",
+  authDomain: "hukama-impilo-chatapp.firebaseapp.com",
+  databaseURL: "https://hukama-impilo-chatapp-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "hukama-impilo-chatapp",
+  storageBucket: "hukama-impilo-chatapp.appspot.com",
+  messagingSenderId: "340748434446",
+  appId: "1:340748434446:web:8fb5b8251bb529aab5905f"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
+const auth = getAuth(app);
+
+// DOM Elements
+const loginOverlay = document.getElementById("login-overlay");
+const chatContainer = document.getElementById("chatContainer");
+const emailInput = document.getElementById("emailInput");
+const passInput = document.getElementById("passInput");
+const loginBtn = document.getElementById("loginBtn");
+const logoutBtn = document.getElementById("logoutBtn");
+const messageInput = document.getElementById("messageInput");
+const sendBtn = document.getElementById("sendBtn");
+const messagesList = document.getElementById("messagesList");
+const userList = document.getElementById("userList");
+
+let currentUser = null;
+
+// --- AUTHENTICATION LOGIC ---
+loginBtn.addEventListener("click", () => {
+    const email = emailInput.value;
+    const pass = passInput.value;
+    signInWithEmailAndPassword(auth, email, pass).catch(() => {
+        return createUserWithEmailAndPassword(auth, email, pass);
+    }).catch(err => alert(err.message));
+});
+
+logoutBtn.addEventListener("click", () => signOut(auth));
+
+onAuthStateChanged(auth, (user) => {
+    if (user) {
+        currentUser = user;
+        loginOverlay.style.display = "none";
+        chatContainer.style.display = "flex";
+        setupPresence(user);
+    } else {
+        loginOverlay.style.display = "flex";
+        chatContainer.style.display = "none";
+    }
+});
+
+// --- PRESENCE LOGIC (Who is online) ---
+function setupPresence(user) {
+    const userStatusRef = ref(db, 'status/' + user.uid);
+    set(userStatusRef, { email: user.email, online: true });
+    onDisconnect(userStatusRef).remove();
+}
+
+onValue(ref(db, 'status'), (snapshot) => {
+    userList.innerHTML = "";
+    snapshot.forEach(child => {
+        const li = document.createElement("li");
+        li.textContent = "● " + child.val().email.split('@')[0];
+        userList.appendChild(li);
+    });
+});
+
+// --- MESSAGING LOGIC ---
+sendBtn.addEventListener("click", () => {
+    const text = messageInput.value.trim();
+    if (text) {
+        push(ref(db, "messages"), {
+            user: currentUser.email.split('@')[0],
+            uid: currentUser.uid,
+            text: text,
+            timestamp: serverTimestamp()
+        });
+        messageInput.value = "";
+    }
+});
+
+onValue(ref(db, "messages"), (snapshot) => {
+    messagesList.innerHTML = "";
+    snapshot.forEach((child) => {
+        const msg = child.val();
+        const li = document.createElement("li");
+        if (msg.uid === currentUser.uid) li.classList.add("self");
+        li.innerHTML = `<span class="user-label">${msg.user}</span>${msg.text}`;
+        messagesList.appendChild(li);
+    });
+    messagesList.scrollTop = messagesList.scrollHeight;
+});
+</script>
+</body>
+</html>
